@@ -266,4 +266,11 @@ INPUT_VALIDATIONS = {
         'required': False,
         'default': None
     },
+    # Where the speech filter runs: "cpu" (faster-whisper's own setup) or "cuda". Test setting.
+    'vad_device': {
+        'type': str,
+        'required': False,
+        'default': None,
+        'constraints': lambda value: value in (None, "cpu", "cuda")
+    },
 }

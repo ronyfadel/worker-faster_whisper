@@ -17,6 +17,7 @@ from faster_whisper.utils import format_timestamp
 
 import alignment_patch
 import diarize_speed
+import vad_device as speech_filter
 from prompt_echo import is_prompt_echo
 from empty_retry import should_retry_empty
 
@@ -114,11 +115,14 @@ class Predictor:
         diarize_shared_embeddings=None,
         empty_result_fallback_model=None,
         empty_result_min_kept_ratio=0.5,
+        vad_device=None,
     ):
         """
         Run a single prediction on the model, loading/unloading models as needed.
         """
         model = self.load_model(model_name)
+        # Where the speech filter runs for this job, and a fresh count of its seconds.
+        speech_filter.select(vad_device)
         if empty_result_fallback_model is not None and empty_result_fallback_model not in AVAILABLE_MODELS:
             raise ValueError(
                 f"Invalid empty_result_fallback_model: {empty_result_fallback_model}. "
@@ -374,6 +378,8 @@ class Predictor:
         }
 
         if vad_report is not None:
+            # Where the filter ran and the seconds its model took (every pass of this job).
+            vad_report.update(speech_filter.report)
             results["vad"] = vad_report
 
         if word_timestamps:

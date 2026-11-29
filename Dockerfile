@@ -32,12 +32,16 @@ RUN apt-get update -y && \
     apt-get clean -y && \
     rm -rf /var/lib/apt/lists/*
 
-# Install Python dependencies
+# Install Python dependencies. The speech filter on the GPU (vad_device: cuda) needs onnxruntime's
+# GPU build in place of the CPU one faster-whisper pulls in. 1.26.0 is built for CUDA 12; newer
+# releases need CUDA 13 and quietly run on the CPU here.
 COPY builder/requirements.txt /requirements.txt
 RUN --mount=type=cache,target=/root/.cache/pip \
     pip install --upgrade pip && \
     pip install huggingface_hub[hf_xet] && \
-    pip install -r /requirements.txt --no-cache-dir
+    pip install -r /requirements.txt --no-cache-dir && \
+    pip uninstall -y onnxruntime && \
+    pip install onnxruntime-gpu==1.26.0 --no-cache-dir
 
 # Keep pyannote from sending usage telemetry.
 ENV PYANNOTE_METRICS_ENABLED=0
