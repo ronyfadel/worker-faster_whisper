@@ -12,6 +12,8 @@
 
 - large-v2
 - large-v3
+- large-v3-turbo (for `empty_result_fallback_model`)
+- ivrit-ai/whisper-large-v3-turbo-ct2 (Hebrew; see [Hebrew preset](#hebrew-preset))
 
 ## Input
 
@@ -141,3 +143,25 @@ Set `diarize` to `true` to label speakers. Each word is assigned the speaker it 
 - Diarization runs on PyTorch and is slow on CPU. Use a GPU worker.
 
 The pipeline ships in this repo under `models/speaker-diarization-community-1`, so neither the build nor the worker contacts Hugging Face for it. It is [pyannote/speaker-diarization-community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) by pyannoteAI, redistributed under [CC-BY-4.0](https://creativecommons.org/licenses/by/4.0/). See `models/README.md` for how to update it.
+
+## Hebrew preset
+
+The image also carries ivrit.ai's Hebrew fine-tune of Whisper turbo, and serves it behind the request and result of the stand-alone Hebrew worker it replaced (`ronyfadel/runpod-experiments`, branch `ivrit`), so the backend's Hebrew jobs didn't change. A job takes the preset when its input says `"preset": "hebrew"`, or when the endpoint sets the environment variable `WORKER_PRESET=hebrew` and the input names no preset. On such an endpoint the Hebrew model is loaded before the first job, and `"preset": "whisper"` asks for the plain worker.
+
+```json
+{ "input": { "audio": "https://…/file.m4a", "language": "he", "diarize": true } }
+```
+
+```json
+{ "results": [ { "text": "…", "duration_sec": 123.4, "language": "he", "model": "ivrit-ai/whisper-large-v3-turbo-ct2",
+                 "timing": { "prepare_sec": 1.7, "transcribe_sec": 12.2, "diarize_sec": 3.1 },
+                 "settings": { "beam_size": 5, "initial_prompt": null },
+                 "vad": { "audio_duration": 123.4, "kept_duration": 110.2, "kept_ratio": 0.893, "fallback_used": false },
+                 "timestamps": { "word": [ { "word": "…", "start": 0.0, "end": 0.4, "speaker": "SPEAKER_00" } ],
+                                 "segment": [ { "segment": "…", "start": 0.0, "end": 3.2, "speaker": "SPEAKER_00" } ] },
+                 "speakers": [ "SPEAKER_00" ], "diarization": [ { "start": 0.0, "end": 3.2, "speaker": "SPEAKER_00" } ] } ] }
+```
+
+The preset decodes with the production Whisper settings (speech filter, `hallucination_silence_threshold` 2, temperature fallback, no conditioning on previous text) and falls back to the filter off for a file of 10 minutes or more where the filter kept under half the audio. It accepts `beam_size` (1-10), `initial_prompt`, `diarize`, the speaker counts, `diarize_tf32`, `diarize_shared_embeddings` and `return_voiceprints`, and ignores any other key. See `src/hebrew_preset.py`.
+
+Plain jobs also return `duration_sec` and a `timing` block (`decode_sec`, `diarize_sec`, `transcribe_sec`), and accept `return_voiceprints` with `diarize`.

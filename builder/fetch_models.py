@@ -6,6 +6,8 @@ model_names = [
     # empty_result_fallback_model; the image runs with HF_HUB_OFFLINE=1, so every model a job can
     # ask for has to be downloaded here.
     "large-v3-turbo",
+    # The Hebrew preset's model (src/hebrew_preset.py), 1.6 GB.
+    "ivrit-ai/whisper-large-v3-turbo-ct2",
 ]
 
 

@@ -266,11 +266,10 @@ INPUT_VALIDATIONS = {
         'required': False,
         'default': None
     },
-    # Where the speech filter runs: "cpu" (faster-whisper's own setup) or "cuda". Test setting.
-    'vad_device': {
-        'type': str,
+    # With diarize: each speaker's voiceprint (the centroid of their embeddings) in the output.
+    'return_voiceprints': {
+        'type': bool,
         'required': False,
-        'default': None,
-        'constraints': lambda value: value in (None, "cpu", "cuda")
+        'default': False
     },
 }

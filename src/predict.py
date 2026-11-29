@@ -4,10 +4,10 @@ Whisper model. It is based on the Predictor class from the original Whisper
 repository, with some modifications to make it work with the RP platform.
 """
 
-import bisect
 import gc
 import os
 import threading
+import time
 import numpy as np
 
 from runpod.serverless.utils import rp_cuda
@@ -17,7 +17,8 @@ from faster_whisper.utils import format_timestamp
 
 import alignment_patch
 import diarize_speed
-import vad_device as speech_filter
+import hebrew_preset
+from speaker_timeline import SpeakerTimeline
 from prompt_echo import is_prompt_echo
 from empty_retry import should_retry_empty
 
@@ -31,6 +32,8 @@ AVAILABLE_MODELS = {
     "large-v3",
     # For empty_result_fallback_model; faster-whisper's name for openai/whisper-large-v3-turbo.
     "large-v3-turbo",
+    # ivrit.ai's Hebrew fine-tune of large-v3-turbo; the Hebrew preset (hebrew_preset.py) uses it.
+    hebrew_preset.MODEL,
 }
 
 # pyannote speaker diarization pipeline, vendored in the repo's models/ folder
@@ -45,6 +48,7 @@ DIARIZATION_MODEL = os.environ.get(
     ),
 )
 SAMPLE_RATE = 16000
+VOICEPRINT_MODEL = "pyannote/speaker-diarization-community-1 (WeSpeaker ResNet34)"
 
 
 class Predictor:
@@ -115,14 +119,12 @@ class Predictor:
         diarize_shared_embeddings=None,
         empty_result_fallback_model=None,
         empty_result_min_kept_ratio=0.5,
-        vad_device=None,
+        return_voiceprints=False,
     ):
         """
         Run a single prediction on the model, loading/unloading models as needed.
         """
         model = self.load_model(model_name)
-        # Where the speech filter runs for this job, and a fresh count of its seconds.
-        speech_filter.select(vad_device)
         if empty_result_fallback_model is not None and empty_result_fallback_model not in AVAILABLE_MODELS:
             raise ValueError(
                 f"Invalid empty_result_fallback_model: {empty_result_fallback_model}. "
@@ -139,7 +141,7 @@ class Predictor:
             append_punctuations, multilingual, language_detection_threshold, language_detection_segments,
             clip_timestamps, chunk_length, max_new_tokens, batch_size, diarize, num_speakers, min_speakers,
             max_speakers, diarize_tf32, diarize_shared_embeddings, empty_result_fallback_model,
-            empty_result_min_kept_ratio,
+            empty_result_min_kept_ratio, return_voiceprints,
         )
 
     def load_model(self, model_name):
@@ -200,7 +202,7 @@ class Predictor:
         append_punctuations, multilingual, language_detection_threshold, language_detection_segments,
         clip_timestamps, chunk_length, max_new_tokens, batch_size, diarize, num_speakers, min_speakers,
         max_speakers, diarize_tf32, diarize_shared_embeddings, empty_result_fallback_model,
-        empty_result_min_kept_ratio,
+        empty_result_min_kept_ratio, return_voiceprints=False,
     ):
         if temperature_increment_on_fallback is not None:
             temperature = tuple(
@@ -276,11 +278,18 @@ class Predictor:
 
         audio_input = str(audio)
         turns = None
+        voiceprints = None
+        # Seconds per stage, returned as "timing". Without diarize or the fallback,
+        # faster-whisper decodes the file itself and that time counts as transcription.
+        timing = {}
         if diarize or fallback_enabled:
             # Decode once: the waveform is shared with pyannote, and a fallback
             # pass doesn't decode the file a second time.
+            started = time.time()
             audio_input = decode_audio(audio_input, sampling_rate=SAMPLE_RATE)
+            timing["decode_sec"] = round(time.time() - started, 2)
         if diarize:
+            started = time.time()
             turns = self.diarize(
                 audio_input,
                 num_speakers=num_speakers,
@@ -290,7 +299,12 @@ class Predictor:
                     "diarize_tf32": diarize_tf32,
                     "diarize_shared_embeddings": diarize_shared_embeddings,
                 }),
+                want_voiceprints=bool(return_voiceprints),
             )
+            if return_voiceprints:
+                turns, voiceprints = turns
+            timing["diarize_sec"] = round(time.time() - started, 2)
+        started = time.time()
 
         # transcribe() runs the filter before returning, but decoding only
         # starts once the segments are read. So a pass whose filter kept too
@@ -350,6 +364,7 @@ class Predictor:
                 segments, info = retry_segments, retry_info
                 model_name = empty_result_fallback_model
                 runner = fallback_runner  # a translation pass uses the model that heard the speech
+        timing["transcribe_sec"] = round(time.time() - started, 2)
         speakers = assign_speakers(segments, turns) if diarize else None
 
         # Format transcription
@@ -375,11 +390,11 @@ class Predictor:
             "translation": translation_output,
             "device": "cuda" if rp_cuda.is_available() else "cpu",
             "model": model_name,
+            "duration_sec": info.duration,
+            "timing": timing,
         }
 
         if vad_report is not None:
-            # Where the filter ran and the seconds its model took (every pass of this job).
-            vad_report.update(speech_filter.report)
             results["vad"] = vad_report
 
         if word_timestamps:
@@ -402,6 +417,9 @@ class Predictor:
                 {"start": start, "end": end, "speaker": speaker}
                 for start, end, speaker in turns
             ]
+            if voiceprints is not None:
+                results["voiceprints"] = voiceprints
+                results["voiceprint_model"] = VOICEPRINT_MODEL
 
         return results
 
@@ -432,10 +450,12 @@ class Predictor:
             print("Diarization pipeline loaded.")
             return pipeline
 
-    def diarize(self, audio, num_speakers=None, min_speakers=None, max_speakers=None, options=None):
+    def diarize(self, audio, num_speakers=None, min_speakers=None, max_speakers=None, options=None,
+                want_voiceprints=False):
         """
         Run speaker diarization on a 16 kHz mono waveform and return a sorted
-        list of (start, end, speaker) turns.
+        list of (start, end, speaker) turns, or with want_voiceprints a
+        (turns, {speaker: voiceprint}) pair.
         """
         import torch
 
@@ -465,10 +485,31 @@ class Predictor:
         annotation = getattr(output, "exclusive_speaker_diarization", None)
         if annotation is None:
             annotation = getattr(output, "speaker_diarization", output)
-        return sorted(
+        turns = sorted(
             (turn.start, turn.end, speaker)
             for turn, _, speaker in annotation.itertracks(yield_label=True)
         )
+        return (turns, voiceprints_of(output)) if want_voiceprints else turns
+
+
+def voiceprints_of(output):
+    """
+    Each speaker's voiceprint: the centroid of their speaker embeddings, as
+    pyannote returns it aligned with speaker_diarization.labels(). Speakers
+    pyannote has no centroid for come back as zero rows and are left out.
+    """
+    embeddings = getattr(output, "speaker_embeddings", None)
+    annotation = getattr(output, "speaker_diarization", None)
+    if embeddings is None or annotation is None:
+        return {}
+    prints = {}
+    for row, speaker in enumerate(annotation.labels()):
+        if row >= len(embeddings):
+            break
+        vector = [round(float(x), 5) for x in embeddings[row]]
+        if any(vector):
+            prints[speaker] = vector
+    return prints
 
 
 def vad_summary(info):
@@ -524,51 +565,6 @@ def to_clip_dicts(clip_timestamps):
         end = values[i + 1] if i + 1 < len(values) else float("inf")
         clips.append({"start": start, "end": end})
     return clips
-
-
-class SpeakerTimeline:
-    """
-    Looks up which diarization speaker talks the most during a time span.
-    Turns are sorted by start; a running max of turn ends lets each lookup
-    stop scanning backwards as soon as no earlier turn can still overlap.
-    """
-
-    def __init__(self, turns):
-        self.turns = turns
-        self.starts = [start for start, _, _ in turns]
-        self.max_ends = []
-        running = float("-inf")
-        for _, end, _ in turns:
-            running = max(running, end)
-            self.max_ends.append(running)
-
-    def speaker_for(self, start, end):
-        """
-        Return the speaker overlapping [start, end] the most, or the nearest
-        speaker when nothing overlaps (e.g. a word in a short pause).
-        """
-        if not self.turns:
-            return None
-        idx = bisect.bisect_left(self.starts, end)
-        overlap = {}
-        j = idx - 1
-        while j >= 0 and self.max_ends[j] > start:
-            turn_start, turn_end, speaker = self.turns[j]
-            shared = min(end, turn_end) - max(start, turn_start)
-            if shared > 0:
-                overlap[speaker] = overlap.get(speaker, 0.0) + shared
-            j -= 1
-        if overlap:
-            return max(overlap, key=overlap.get)
-
-        nearest, best_gap = None, float("inf")
-        for k in (idx - 1, idx):
-            if 0 <= k < len(self.turns):
-                turn_start, turn_end, speaker = self.turns[k]
-                gap = max(turn_start - end, start - turn_end, 0.0)
-                if gap < best_gap:
-                    nearest, best_gap = speaker, gap
-        return nearest
 
 
 def assign_speakers(segments, turns):
