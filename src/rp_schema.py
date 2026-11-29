@@ -266,4 +266,10 @@ INPUT_VALIDATIONS = {
         'required': False,
         'default': None
     },
+    # With diarize: each speaker's voiceprint (the centroid of their embeddings) in the output.
+    'return_voiceprints': {
+        'type': bool,
+        'required': False,
+        'default': False
+    },
 }
