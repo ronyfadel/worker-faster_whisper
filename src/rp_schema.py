@@ -266,10 +266,22 @@ INPUT_VALIDATIONS = {
         'required': False,
         'default': None
     },
+    'diarize_embedding_fp16': {
+        'type': bool,
+        'required': False,
+        'default': None
+    },
     # With diarize: each speaker's voiceprint (the centroid of their embeddings) in the output.
     'return_voiceprints': {
         'type': bool,
         'required': False,
         'default': False
+    },
+    # Where the speech filter (Silero VAD) runs: "cpu" (faster-whisper's own setup) or "cuda" (vad_device.py).
+    'vad_device': {
+        'type': str,
+        'required': False,
+        'default': None,
+        'constraints': lambda value: value in (None, "cpu", "cuda")
     },
 }

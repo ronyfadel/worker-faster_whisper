@@ -19,6 +19,7 @@ import alignment_patch
 import diarize_speed
 import hebrew_preset
 from speaker_timeline import SpeakerTimeline
+import vad_device as speech_filter
 from prompt_echo import is_prompt_echo
 from empty_retry import should_retry_empty
 
@@ -120,11 +121,15 @@ class Predictor:
         empty_result_fallback_model=None,
         empty_result_min_kept_ratio=0.5,
         return_voiceprints=False,
+        vad_device=None,
+        diarize_embedding_fp16=None,
     ):
         """
         Run a single prediction on the model, loading/unloading models as needed.
         """
         model = self.load_model(model_name)
+        # Where the speech filter runs for this job, and a fresh count of its seconds.
+        speech_filter.select(vad_device)
         if empty_result_fallback_model is not None and empty_result_fallback_model not in AVAILABLE_MODELS:
             raise ValueError(
                 f"Invalid empty_result_fallback_model: {empty_result_fallback_model}. "
@@ -141,7 +146,7 @@ class Predictor:
             append_punctuations, multilingual, language_detection_threshold, language_detection_segments,
             clip_timestamps, chunk_length, max_new_tokens, batch_size, diarize, num_speakers, min_speakers,
             max_speakers, diarize_tf32, diarize_shared_embeddings, empty_result_fallback_model,
-            empty_result_min_kept_ratio, return_voiceprints,
+            empty_result_min_kept_ratio, return_voiceprints, diarize_embedding_fp16,
         )
 
     def load_model(self, model_name):
@@ -202,7 +207,7 @@ class Predictor:
         append_punctuations, multilingual, language_detection_threshold, language_detection_segments,
         clip_timestamps, chunk_length, max_new_tokens, batch_size, diarize, num_speakers, min_speakers,
         max_speakers, diarize_tf32, diarize_shared_embeddings, empty_result_fallback_model,
-        empty_result_min_kept_ratio, return_voiceprints=False,
+        empty_result_min_kept_ratio, return_voiceprints=False, diarize_embedding_fp16=None,
     ):
         if temperature_increment_on_fallback is not None:
             temperature = tuple(
@@ -298,6 +303,7 @@ class Predictor:
                 options=diarize_speed.diarize_options({
                     "diarize_tf32": diarize_tf32,
                     "diarize_shared_embeddings": diarize_shared_embeddings,
+                    "diarize_embedding_fp16": diarize_embedding_fp16,
                 }),
                 want_voiceprints=bool(return_voiceprints),
             )
@@ -395,6 +401,8 @@ class Predictor:
         }
 
         if vad_report is not None:
+            # Where the filter ran and the seconds its model took (every pass of this job).
+            vad_report.update(speech_filter.report)
             results["vad"] = vad_report
 
         if word_timestamps:

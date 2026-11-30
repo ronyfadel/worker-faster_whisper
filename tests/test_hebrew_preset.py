@@ -90,7 +90,7 @@ class PredictKwargsTest(unittest.TestCase):
                            "temperature_increment_on_fallback": 0.2, "condition_on_previous_text": False,
                            "hallucination_silence_threshold": 2, "word_timestamps": True, "enable_vad": True,
                            "vad_fallback_min_kept_ratio": 0.5, "vad_fallback_min_duration": 600,
-                           "diarize": False, "return_voiceprints": False}.items():
+                           "diarize": False, "return_voiceprints": False, "vad_device": None}.items():
             self.assertEqual(kwargs[key], value, key)
         self.assertNotIn("diarize_tf32", kwargs)
 
@@ -100,8 +100,11 @@ class PredictKwargsTest(unittest.TestCase):
         predict = next(node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == "predict")
         accepted = {arg.arg for arg in predict.args.args}
         kwargs = hebrew_preset.predict_kwargs(settings(
-            diarize=True, diarize_tf32=True, diarize_shared_embeddings=True, max_speakers=4, return_voiceprints=True))
+            diarize=True, diarize_tf32=True, diarize_shared_embeddings=True, diarize_embedding_fp16=True, max_speakers=4,
+            return_voiceprints=True, vad_device="cuda"))
         self.assertEqual(set(kwargs) - accepted, set())
+        self.assertTrue(kwargs["diarize_embedding_fp16"])
+        self.assertEqual(kwargs["vad_device"], "cuda")
         self.assertEqual(kwargs["max_speakers"], 4)
         self.assertTrue(kwargs["diarize_tf32"] and kwargs["diarize_shared_embeddings"] and kwargs["return_voiceprints"])
 
@@ -139,6 +142,13 @@ class ResultTest(unittest.TestCase):
         self.assertEqual(shaped["timing"]["diarize_sec"], 6.1)
         self.assertEqual(shaped["timing"]["diarize_options"], {"diarize_tf32": True, "diarize_shared_embeddings": True})
         self.assertNotIn("voiceprints", shaped)
+
+    def test_the_filters_device_is_reported_when_the_worker_says_it(self):
+        out = output()
+        out["vad"].update(device="cuda", model_sec=0.4)
+        shaped = hebrew_preset.result(settings(vad_device="cuda"), out, download_sec=0)["results"][0]
+        self.assertEqual(shaped["vad"], {"audio_duration": 700.12, "kept_duration": 210.0, "kept_ratio": 0.3,
+                                         "fallback_used": True, "device": "cuda", "model_sec": 0.4})
 
     def test_voiceprints_when_asked(self):
         job = settings(diarize=True, return_voiceprints=True)

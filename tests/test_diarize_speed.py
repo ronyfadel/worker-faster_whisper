@@ -42,6 +42,12 @@ class DiarizeSpeedTest(unittest.TestCase):
         self.assertFalse(diarize_speed._SHARED["on"])
         self.assertEqual(pipeline._segmentation.step, 1.0)
 
+    def test_half_precision_uses_the_shared_pass(self):
+        self.assertEqual(diarize_speed.diarize_options({"diarize_embedding_fp16": True}), {"diarize_embedding_fp16": True})
+        with diarize_speed.applied(FakePipeline(), {"diarize_embedding_fp16": True}):
+            self.assertTrue(diarize_speed._SHARED["on"] and diarize_speed._SHARED["fp16"])
+        self.assertEqual(diarize_speed._SHARED, {"on": False, "fp16": False})
+
     def test_no_settings_change_nothing(self):
         pipeline = FakePipeline()
         with diarize_speed.applied(pipeline, {}):
@@ -69,7 +75,7 @@ class PredictPlumbingTest(unittest.TestCase):
         keys = [k.value for n in ast.walk(schema_tree) if isinstance(n, ast.Dict)
                 for k in n.keys if isinstance(k, ast.Constant) and isinstance(k.value, str)
                 and k.value not in ("type", "required", "default", "constraints")]
-        for key in ("diarize_tf32", "diarize_shared_embeddings"):
+        for key in ("diarize_tf32", "diarize_shared_embeddings", "diarize_embedding_fp16", "vad_device"):
             self.assertIn(key, keys)
         missing = [k for k in keys if k not in public and k not in ("audio", "audio_base64", "model", "model_name")]
         self.assertEqual(missing, [])
