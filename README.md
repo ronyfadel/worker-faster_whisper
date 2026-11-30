@@ -164,4 +164,6 @@ The image also carries ivrit.ai's Hebrew fine-tune of Whisper turbo, and serves 
 
 The preset decodes with the production Whisper settings (speech filter, `hallucination_silence_threshold` 2, temperature fallback, no conditioning on previous text) and falls back to the filter off for a file of 10 minutes or more where the filter kept under half the audio. It accepts `beam_size` (1-10), `initial_prompt`, `diarize`, the speaker counts, `diarize_tf32`, `diarize_shared_embeddings` and `return_voiceprints`, and ignores any other key. See `src/hebrew_preset.py`.
 
+Speed settings, for plain and Hebrew jobs alike, all off unless the job sends them: `vad_device: "cuda"` runs the speech filter (Silero VAD) on the GPU and adds `device` and `model_sec` to the result's `vad` block; with `diarize`, `diarize_tf32`, `diarize_shared_embeddings` and `diarize_embedding_fp16` (half-precision speaker embeddings) speed up speaker labelling.
+
 Plain jobs also return `duration_sec` and a `timing` block (`decode_sec`, `diarize_sec`, `transcribe_sec`), and accept `return_voiceprints` with `diarize`.

@@ -9,7 +9,8 @@ the plain Whisper worker). Everything else in this worker is untouched by it.
 
 Input:  {"audio": "<url>", "language": "he", "diarize": false,
          "num_speakers" / "min_speakers" / "max_speakers": int,
-         "diarize_tf32" / "diarize_shared_embeddings" / "return_voiceprints": bool,
+         "diarize_tf32" / "diarize_shared_embeddings" / "diarize_embedding_fp16" / "return_voiceprints": bool,
+         "vad_device": "cuda" (the speech filter on the GPU; anything else is the CPU),
          "beam_size": 5, "initial_prompt": null}; other keys are ignored, as before.
 Output: {"results": [{"text", "duration_sec", "language", "model", "timing", "settings", "vad",
          "timestamps": {"word", "segment"}}]}, plus "speakers" and "diarization" with diarize.
@@ -32,10 +33,12 @@ MODEL = "ivrit-ai/whisper-large-v3-turbo-ct2"
 SUPPORTED = {"he"}
 VAD_FALLBACK_MIN_SEC = 600
 VAD_FALLBACK_MIN_KEPT = 0.5
+VAD_OPTIONAL_KEYS = ("device", "model_sec")  # where the filter ran and its seconds, from vad_device
+VAD_KEYS = ("audio_duration", "kept_duration", "kept_ratio", "fallback_used") + VAD_OPTIONAL_KEYS
 SPEAKER_COUNT_KEYS = ("num_speakers", "min_speakers", "max_speakers")
 # The speed settings Predictor.predict takes; pyannote's other knobs (diarize_step, batch sizes)
 # were accepted by the stand-alone worker but never sent, and are ignored here.
-DIARIZE_SPEED_KEYS = ("diarize_tf32", "diarize_shared_embeddings")
+DIARIZE_SPEED_KEYS = ("diarize_tf32", "diarize_shared_embeddings", "diarize_embedding_fp16")
 
 # Bidirectional marks the model sometimes puts at the start of a segment (e.g. U+202B).
 _BIDI = re.compile("[‎‏‪-‮⁦-⁩]")
@@ -78,6 +81,7 @@ def parse(job_input):
         "speaker_counts": {k: int(inp[k]) for k in SPEAKER_COUNT_KEYS if inp.get(k) is not None},
         "diarize_options": {k: v for k, v in diarize_options(inp).items() if k in DIARIZE_SPEED_KEYS},
         "return_voiceprints": inp.get("return_voiceprints") is True,
+        "vad_device": "cuda" if inp.get("vad_device") == "cuda" else None,
     }, None
 
 
@@ -107,6 +111,7 @@ def predict_kwargs(settings):
         **settings["speaker_counts"],
         **(settings["diarize_options"] if settings["diarize"] else {}),
         "return_voiceprints": settings["diarize"] and settings["return_voiceprints"],
+        "vad_device": settings["vad_device"],
     }
 
 
@@ -162,7 +167,7 @@ def result(settings, output, download_sec):
         "model": MODEL,
         "timing": timing,
         "settings": {"beam_size": settings["beam_size"], "initial_prompt": settings["initial_prompt"]},
-        "vad": {key: vad.get(key) for key in ("audio_duration", "kept_duration", "kept_ratio", "fallback_used")},
+        "vad": {key: vad[key] if key in vad else None for key in VAD_KEYS if key in vad or key not in VAD_OPTIONAL_KEYS},
         "timestamps": timestamps,
     }
     if settings["diarize"]:

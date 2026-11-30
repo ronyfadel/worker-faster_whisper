@@ -6,6 +6,10 @@ pass per window cut pyannote's GPU time 55 -> 26 s per audio hour, 99.98% of wor
   diarize_tf32               true keeps TF32 on for this job (pyannote turns it off on every call)
   diarize_shared_embeddings  true runs the speaker-embedding network once per 10 s window for all its
                              local speakers instead of once per (window, speaker); same embeddings
+  diarize_embedding_fp16     true runs the embedding network's ResNet in half precision (fbank and
+                             pooling stay float32); it uses the shared pass, so it turns that on.
+                             Ultra, Nov 29 2026, 22 recordings: pyannote -26%, words identical,
+                             99.99% of words keeping their speaker
   diarize_step, diarize_segmentation_batch, diarize_embedding_batch: pyannote's own knobs
 
 A request without them runs exactly as before.
@@ -15,8 +19,10 @@ import threading
 from contextlib import contextmanager
 from typing import Any, Dict
 
+FLAG_KEYS = ("diarize_tf32", "diarize_shared_embeddings", "diarize_embedding_fp16")
+
 _TF32 = {"on": False}
-_SHARED = {"on": False}
+_SHARED = {"on": False, "fp16": False}
 _RUN_LOCK = threading.Lock()
 _INSTALLED = {"done": False}
 
@@ -46,21 +52,35 @@ def applied(pipeline, options: Dict[str, Any]):
             if "diarize_embedding_batch" in options:
                 pipeline.embedding_batch_size = options["diarize_embedding_batch"]
             _TF32["on"] = bool(options.get("diarize_tf32"))
-            _SHARED["on"] = bool(options.get("diarize_shared_embeddings"))
+            _SHARED["fp16"] = bool(options.get("diarize_embedding_fp16"))
+            _SHARED["on"] = bool(options.get("diarize_shared_embeddings")) or _SHARED["fp16"]
             yield
         finally:
             _TF32["on"] = False
-            _SHARED["on"] = False
+            _SHARED.update(on=False, fp16=False)
             (pipeline._segmentation.step, pipeline.segmentation_batch_size, pipeline.embedding_batch_size,
              torch.backends.cuda.matmul.allow_tf32, torch.backends.cudnn.allow_tf32) = saved
 
 
-def shared_embeddings(pipeline, file, binary_segmentations, exclude_overlap=False, hook=None):
+def _embed(model, waveforms, weights, half):
+    """The embedding model on a batch; with half, only its ResNet trunk runs in fp16."""
+    import torch
+
+    if not half:
+        return model(waveforms, weights=weights)
+    fbank = model.compute_fbank(waveforms)
+    with torch.autocast("cuda", dtype=torch.float16):
+        frames = model.resnet.forward_frames(fbank)
+    return model.forward_embedding(frames.float(), weights=weights)
+
+
+def shared_embeddings(pipeline, file, binary_segmentations, exclude_overlap=False, hook=None, half=False):
     """pyannote 4's SpeakerDiarization.get_embeddings, but each window's audio goes through the
     embedding network once with all its local speakers' masks, as (chunks, speakers, frames) weights;
     the WeSpeaker ResNet pools per speaker and returns (chunks, speakers, dimension). pyannote itself
     feeds the same window once per local speaker (3x for community-1), and only the statistics pooling
-    differs between those runs. Mask selection (overlap-free mask unless too short) is pyannote's."""
+    differs between those runs. Mask selection (overlap-free mask unless too short) is pyannote's.
+    half runs the ResNet trunk in fp16 (see _embed)."""
     import numpy as np
     import torch
 
@@ -80,6 +100,7 @@ def shared_embeddings(pipeline, file, binary_segmentations, exclude_overlap=Fals
     per_batch = max(1, pipeline.embedding_batch_size // max(1, num_speakers))
     model = pipeline._embedding.model_
     device = pipeline._embedding.device
+    half = half and device.type == "cuda"
     total = math.ceil(num_chunks / per_batch)
     out = []
     for i, start in enumerate(range(0, num_chunks, per_batch), 1):
@@ -88,7 +109,7 @@ def shared_embeddings(pipeline, file, binary_segmentations, exclude_overlap=Fals
         ])  # (batch, 1, samples)
         weights = torch.from_numpy(np.ascontiguousarray(masks[start:start + per_batch].transpose(0, 2, 1)))
         with torch.inference_mode():
-            batch = model(waveforms.to(device), weights=weights.to(device)).cpu().numpy()
+            batch = _embed(model, waveforms.to(device), weights.to(device), half).cpu().numpy()
         out.append(batch)  # (batch, speakers, dimension)
         if hook is not None:
             hook("embeddings", batch, total=total, completed=i)
@@ -124,7 +145,7 @@ def _allow_shared_embeddings_per_request():
 
     def get_embeddings(self, file, binary_segmentations, exclude_overlap=False, hook=None):
         if _SHARED["on"] and not self.training:
-            return shared_embeddings(self, file, binary_segmentations, exclude_overlap, hook)
+            return shared_embeddings(self, file, binary_segmentations, exclude_overlap, hook, half=_SHARED["fp16"])
         return original(self, file, binary_segmentations, exclude_overlap=exclude_overlap, hook=hook)
 
     SpeakerDiarization.get_embeddings = get_embeddings
@@ -140,7 +161,7 @@ def diarize_options(source: Dict[str, Any]) -> Dict[str, Any]:
         value = source.get(key)
         if isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= 512:
             options[key] = value
-    for key in ("diarize_tf32", "diarize_shared_embeddings"):
+    for key in FLAG_KEYS:
         if isinstance(source.get(key), bool):
             options[key] = source[key]
     return options
