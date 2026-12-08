@@ -5,6 +5,7 @@ repository, with some modifications to make it work with the RP platform.
 """
 
 import gc
+import math
 import os
 import threading
 import time
@@ -504,7 +505,9 @@ def voiceprints_of(output):
     """
     Each speaker's voiceprint: the centroid of their speaker embeddings, as
     pyannote returns it aligned with speaker_diarization.labels(). Speakers
-    pyannote has no centroid for come back as zero rows and are left out.
+    pyannote has no centroid for come back as zero rows and are left out, and
+    so does a centroid with a NaN (a speaker with no usable embedding on a very
+    short clip: NaN is truthy, and a NaN in the result fails the job; APP-236).
     """
     embeddings = getattr(output, "speaker_embeddings", None)
     annotation = getattr(output, "speaker_diarization", None)
@@ -514,9 +517,9 @@ def voiceprints_of(output):
     for row, speaker in enumerate(annotation.labels()):
         if row >= len(embeddings):
             break
-        vector = [round(float(x), 5) for x in embeddings[row]]
-        if any(vector):
-            prints[speaker] = vector
+        vector = [float(x) for x in embeddings[row]]
+        if any(vector) and all(math.isfinite(x) for x in vector):
+            prints[speaker] = [round(x, 5) for x in vector]
     return prints
 
 
